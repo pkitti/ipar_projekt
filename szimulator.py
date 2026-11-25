@@ -32,7 +32,8 @@ import paho.mqtt.client as mqtt
 # ----------------------------------------------------------------
 
 LEPES = 5                  # egy lépés hossza = mintavételi idő (másodperc)
-IDOTARTAM_ORA = 24         # ennyi órát szimulálunk
+IDOTARTAM_ORA = 24
+GYORSITAS = 100
 SEED = 42                  # véletlen mag: ugyanaz a szám -> ugyanaz az eredmény
 
 SZOBA = 22.0               # a szoba hőmérséklete (°C)
@@ -279,7 +280,7 @@ def parancsok_vegrehajtasa(kliens, ido):
             print(f"Ismeretlen parancs: {parancs}")
             continue
         esemeny(ido, huto, parancs, "MQTT-parancs")
-        nyugta = {"huto": huto_id, "tartalek": int(huto["tartalek"]), "ido_s": ido}
+        nyugta = {"huto": huto_id, "tartalek": int(huto["tartalek"]), "ido_s": ido, "ok": "parancs"}
         kliens.publish(f"labor/huto/{huto_id}/allapot", json.dumps(nyugta), qos=1)
 
 
@@ -319,7 +320,20 @@ if __name__ == "__main__":
         for ido in range(0, IDOTARTAM_ORA * 3600, LEPES):
             parancsok_vegrehajtasa(kliens, ido)
 
-            for m in egy_lepes(ido):
+            # Megjegyezzük, melyik hűtőnél megy a tartalék, hogy lássuk,
+            # ha a lépés közben a javítás kikapcsolja (lásd lent)
+            tartalek_elotte = {hu["id"]: hu["tartalek"] for hu in hutok}
+
+            meresek = egy_lepes(ido)
+
+            # Ha a karbantartó megjavította a kompresszort, a tartalék kikapcsolt.
+            # Erről a felügyelő is értesítést kap (mintha a karbantartó jelezné).
+            for hu in hutok:
+                if tartalek_elotte[hu["id"]] and not hu["tartalek"]:
+                    jelzes = {"huto": hu["id"], "tartalek": 0, "ido_s": ido, "ok": "javitas"}
+                    kliens.publish(f"labor/huto/{hu['id']}/allapot", json.dumps(jelzes), qos=1)
+
+            for m in meresek:
                 osszes_meres.append(m)
                 # Csak a mért (zajos) érték megy ki, a valódi értékek csak a CSV-be
                 uzenet = {"huto": m["huto"], "ido_s": m["ido_s"], "homerseklet_C": m["mert_C"]}

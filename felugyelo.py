@@ -1,13 +1,22 @@
 # ================================================================
-#  FELÜGYELŐ SZOLGÁLTATÁS  (3. lépés)
+#  FELÜGYELŐ SZOLGÁLTATÁS  (3–5. lépés)
 #
 #  Mit csinál?
 #    - feliratkozik a négy hűtő méréseire (labor/huto/+/homerseklet),
 #    - minden hűtőre lefuttatja a választott riasztási szabályt,
-#    - új riasztáskor: naplóz, publikál a riasztás-topicra,
-#      és tartalek_be parancsot küld a hűtőnek,
-#    - fogadja a szimulátor nyugtáit (labor/huto/+/allapot),
+#    - riasztáskor bekapcsolja a tartalék hűtőegységet (tartalek_be),
+#    - ellenőrzi, hogy a beavatkozás hatott-e (csökken-e a hőmérséklet),
+#    - ha a hőmérséklet tartósan visszatért a sávba, kikapcsolja
+#      a tartalékot (tartalek_ki), hogy ne maradjon fölöslegesen bekapcsolva,
 #    - mindent a logs/riasztasok.csv fájlba naplóz.
+#
+#  Hűtőnként egy állapotgép fut (lásd az útmutató 10.1. fejezetét):
+#
+#    NORMAL ──(a szabály riaszt)──> RIASZT ──(nyugta jött)──> BEAVATKOZVA
+#    BEAVATKOZVA ──(a hőmérséklet csökken)──> HATAS_IGAZOLVA
+#    BEAVATKOZVA ──(10 perc alatt sem csökken)──> ESZKALACIO
+#    HATAS_IGAZOLVA / ESZKALACIO ──(10 percig a sávban)──> tartalek_ki, NORMAL
+#    bármelyik állapot ──(a karbantartó javítást jelez)──> NORMAL
 #
 #  Indítás (a broker után, a szimulátor ELŐTT):
 #    python felugyelo.py                  -> fix 8 °C-os szabály
@@ -20,6 +29,7 @@ import csv
 import json
 import os
 import sys
+from collections import deque
 
 import paho.mqtt.client as mqtt
 
@@ -34,20 +44,25 @@ BROKER = "localhost"
 PORT = 1883
 HUTOK = [1, 2, 3, 4]
 
-KUSZOB = 8.0           # °C
-ABLAK = 24             # mozgóátlag ablakmérete (24 mérés = 2 perc)
-N_EGYMAS_UTAN = 24     # ennyi egymást követő magas mérés kell (24 mérés = 2 perc)
+# A riasztási szabályok paraméterei
+KUSZOB = 8.0             # °C
+ABLAK = 24               # mozgóátlag ablakmérete (24 mérés = 2 perc)
+N_EGYMAS_UTAN = 24       # ennyi egymást követő magas mérés kell (2 perc)
 
-# A riasztás végét csak akkor jelentjük, ha a szabály ennyi mérésen át
-# folyamatosan "nem riaszt". Így a küszöb körül ingadozó jel nem okoz
-# riasztás-vége-riasztás villogást. (12 mérés = 1 perc)
-VEGE_VARAKOZAS = 12
+# A beavatkozás és a hatásellenőrzés paraméterei (szimulált időben)
+SAV_ALSO = 2.0           # °C, a megengedett sáv alja
+SAV_FELSO = 8.0          # °C, a megengedett sáv teteje
+TREND_ABLAK = 24         # a hatásellenőrzés ennyi mérés átlagát nézi (2 perc)
+NYUGTA_VARAS_S = 30      # ha ennyi ideig nincs nyugta, újraküldjük a parancsot
+HATAS_CSOKKENES_C = 0.2  # ennyivel kell csökkennie az átlagnak, hogy "hatott"
+HATAS_HATARIDO_S = 600   # ennyi idő alatt kell a csökkenésnek bekövetkeznie (10 perc)
+SAVBAN_KIKAPCS_S = 600   # ennyi ideig kell a sávban lennie a tartalék kikapcsolásához (10 perc)
 
 NAPLO = "logs/riasztasok.csv"
 
 
 # ----------------------------------------------------------------
-# 2. A SZABÁLY KIVÁLASZTÁSA (parancssorból)
+# 2. A SZABÁLY KIVÁLASZTÁSA ÉS A HŰTŐK ÁLLAPOTA
 # ----------------------------------------------------------------
 
 def uj_szabaly(nev):
@@ -63,10 +78,23 @@ def uj_szabaly(nev):
 
 SZABALY_NEV = sys.argv[1] if len(sys.argv) > 1 else "fix"
 
-# Minden hűtőnek saját szabálypéldány és saját állapot kell
-szabalyok = {h: uj_szabaly(SZABALY_NEV) for h in HUTOK}
-riaszt = {h: False for h in HUTOK}          # éppen riasztásban van-e a hűtő
-nem_riaszt_db = {h: 0 for h in HUTOK}       # hány mérés óta nem riaszt a szabály
+
+def uj_huto_allapot():
+    """Egy hűtő felügyeleti állapota. Minden hűtőnek saját példánya van."""
+    return {
+        "szabaly": uj_szabaly(SZABALY_NEV),
+        "allapot": "NORMAL",            # az állapotgép aktuális állapota
+        "trend": deque(maxlen=TREND_ABLAK),   # az utolsó mérések a hatásellenőrzéshez
+        "simitott": None,               # az utolsó mérések átlaga
+        "riasztas_ido": None,           # mikor kezdődött a riasztás
+        "parancs_ido": None,            # mikor küldtük az utolsó parancsot
+        "ref_atlag": None,              # az átlag a beavatkozás pillanatában
+        "ref_ido": None,                # a beavatkozás (nyugta) ideje
+        "savban_ota": None,             # mióta van a sávban (None = nincs a sávban)
+    }
+
+
+hutok = {h: uj_huto_allapot() for h in HUTOK}
 
 
 # ----------------------------------------------------------------
@@ -82,7 +110,7 @@ def ora_perc(mp):
 os.makedirs("logs", exist_ok=True)
 naplo_fajl = open(NAPLO, "w", newline="", encoding="utf-8")
 naplo_iro = csv.writer(naplo_fajl)
-naplo_iro.writerow(["szabaly", "huto", "ido_s", "ido", "esemeny", "ertek_C"])
+naplo_iro.writerow(["szabaly", "huto", "ido_s", "ido", "esemeny", "ertek"])
 
 
 def naploz(ido, huto, esemeny, ertek=""):
@@ -92,41 +120,121 @@ def naploz(ido, huto, esemeny, ertek=""):
 
 
 # ----------------------------------------------------------------
-# 4. A MÉRÉSEK FELDOLGOZÁSA
+# 4. KÜLDÉS: parancs, riasztás, állapotváltás
+# ----------------------------------------------------------------
+
+def parancs_kuldes(kliens, h, t, parancs):
+    kliens.publish(f"labor/huto/{h}/parancs",
+                   json.dumps({"parancs": parancs, "ido_s": t}), qos=1)
+    hutok[h]["parancs_ido"] = t
+    naploz(t, h, "parancs_kuldve", parancs)
+
+
+def riasztas_kuldes(kliens, h, t, allapot):
+    kliens.publish(f"labor/huto/{h}/riasztas",
+                   json.dumps({"allapot": allapot, "szabaly": SZABALY_NEV, "ido_s": t}), qos=1)
+
+
+def allapot_valtas(h, t, uj):
+    regi = hutok[h]["allapot"]
+    hutok[h]["allapot"] = uj
+    naploz(t, h, "allapot", f"{regi} -> {uj}")
+
+
+def vissza_normalba(kliens, h, t):
+    """Riasztás vége: vissza NORMAL állapotba."""
+    naploz(t, h, "riasztas_vege")
+    riasztas_kuldes(kliens, h, t, "normal")
+    allapot_valtas(h, t, "NORMAL")
+
+
+# ----------------------------------------------------------------
+# 5. A MÉRÉSEK FELDOLGOZÁSA: az állapotgép
 # ----------------------------------------------------------------
 
 def meres_feldolgozasa(kliens, adat):
     h = adat["huto"]
     t = adat["ido_s"]
     ertek = adat["homerseklet_C"]
+    a = hutok[h]
 
-    most_riaszt = szabalyok[h].frissit(ertek)
+    # Óránként egy jelzés, hogy a mérések megérkeznek
+    if h == 1 and t % 3600 == 0:
+        print(f"  {ora_perc(t)}  mérések érkeznek")
 
-    # Új riasztás = FELFUTÓ ÉL: a szabály most riaszt, de eddig nem riasztottunk
-    if most_riaszt and not riaszt[h]:
-        riaszt[h] = True
-        naploz(t, h, "riasztas_kezdete", ertek)
-        kliens.publish(f"labor/huto/{h}/riasztas",
-                       json.dumps({"allapot": "riaszt", "szabaly": SZABALY_NEV, "ido_s": t}), qos=1)
-        # Beavatkozás: a tartalék hűtőegység bekapcsolása
-        kliens.publish(f"labor/huto/{h}/parancs",
-                       json.dumps({"parancs": "tartalek_be", "ido_s": t, "ok": "riasztas"}), qos=1)
-        naploz(t, h, "parancs_kuldve", "tartalek_be")
+    # A szabályt és az átlagot MINDEN mérésnél frissítjük, hogy legyen előzményük
+    most_riaszt = a["szabaly"].frissit(ertek)
+    a["trend"].append(ertek)
+    a["simitott"] = sum(a["trend"]) / len(a["trend"])
+    savban = SAV_ALSO <= a["simitott"] <= SAV_FELSO
 
-    # Riasztás vége: csak ha a szabály már VEGE_VARAKOZAS mérésen át nem riaszt
-    if most_riaszt:
-        nem_riaszt_db[h] = 0
-    else:
-        nem_riaszt_db[h] += 1
-        if riaszt[h] and nem_riaszt_db[h] >= VEGE_VARAKOZAS:
-            riaszt[h] = False
-            naploz(t, h, "riasztas_vege", ertek)
-            kliens.publish(f"labor/huto/{h}/riasztas",
-                           json.dumps({"allapot": "normal", "szabaly": SZABALY_NEV, "ido_s": t}), qos=1)
+    # --- NORMAL: figyelünk, új riasztásnál beavatkozunk ---
+    if a["allapot"] == "NORMAL":
+        if most_riaszt:
+            a["riasztas_ido"] = t
+            naploz(t, h, "riasztas_kezdete", ertek)
+            riasztas_kuldes(kliens, h, t, "riaszt")
+            parancs_kuldes(kliens, h, t, "tartalek_be")
+            allapot_valtas(h, t, "RIASZT")
+
+    # --- RIASZT: várjuk a nyugtát; ha nem jön, újraküldjük a parancsot ---
+    elif a["allapot"] == "RIASZT":
+        if t - a["parancs_ido"] >= NYUGTA_VARAS_S:
+            naploz(t, h, "nincs_nyugta", "parancs újraküldése")
+            parancs_kuldes(kliens, h, t, "tartalek_be")
+
+    # --- BEAVATKOZVA: csökken-e a hőmérséklet? ---
+    elif a["allapot"] == "BEAVATKOZVA":
+        if a["simitott"] <= a["ref_atlag"] - HATAS_CSOKKENES_C:
+            naploz(t, h, "hatas_igazolva", f"{a['ref_atlag']:.2f} -> {a['simitott']:.2f} °C")
+            a["savban_ota"] = None
+            allapot_valtas(h, t, "HATAS_IGAZOLVA")
+        elif t - a["ref_ido"] >= HATAS_HATARIDO_S:
+            naploz(t, h, "hatas_nem_igazolt", "emberi beavatkozás kell")
+            a["savban_ota"] = None
+            allapot_valtas(h, t, "ESZKALACIO")
+
+    # --- HATAS_IGAZOLVA / ESZKALACIO: várjuk, hogy tartósan a sávban legyen ---
+    elif a["allapot"] in ("HATAS_IGAZOLVA", "ESZKALACIO"):
+        if not savban:
+            a["savban_ota"] = None
+        elif a["savban_ota"] is None:
+            a["savban_ota"] = t
+            naploz(t, h, "savba_visszatert", f"{t - a['riasztas_ido']} s a riasztás óta")
+        elif t - a["savban_ota"] >= SAVBAN_KIKAPCS_S:
+            # A hőmérséklet tartósan rendben: a tartalékot kikapcsoljuk,
+            # hogy ne maradjon fölöslegesen bekapcsolva (pl. téves riasztás után).
+            # Ha a hiba valódi és még tart, a hőmérséklet újra emelkedni kezd,
+            # és a szabály újra riaszt.
+            parancs_kuldes(kliens, h, t, "tartalek_ki")
+            vissza_normalba(kliens, h, t)
 
 
 # ----------------------------------------------------------------
-# 5. MQTT-KAPCSOLAT
+# 6. A SZIMULÁTOR ÁLLAPOTÜZENETEI: nyugta és javítás
+# ----------------------------------------------------------------
+
+def allapot_jott(kliens, adat):
+    h = adat["huto"]
+    t = adat["ido_s"]
+    a = hutok[h]
+    naploz(t, h, "nyugta_jott", f"tartalek={adat['tartalek']} ({adat.get('ok', '')})")
+
+    # A tartalék bekapcsolt: innen figyeljük a hatást
+    if adat["tartalek"] == 1 and a["allapot"] == "RIASZT":
+        a["ref_atlag"] = a["simitott"]
+        a["ref_ido"] = t
+        allapot_valtas(h, t, "BEAVATKOZVA")
+
+    # A karbantartó megjavította a kompresszort: minden visszaáll alaphelyzetbe
+    if adat.get("ok") == "javitas":
+        a["szabaly"] = uj_szabaly(SZABALY_NEV)   # a szabály előzménye is újraindul
+        if a["allapot"] != "NORMAL":
+            vissza_normalba(kliens, h, t)
+
+
+# ----------------------------------------------------------------
+# 7. MQTT-KAPCSOLAT ÉS FŐPROGRAM
 # ----------------------------------------------------------------
 
 def csatlakozott(kliens, userdata, flags, reason_code, properties):
@@ -141,12 +249,10 @@ def uzenet_jott(kliens, userdata, msg):
     if msg.topic.endswith("/homerseklet"):
         meres_feldolgozasa(kliens, adat)
     elif msg.topic.endswith("/allapot"):
-        # A szimulátor nyugtája: a parancsot végrehajtotta
-        naploz(adat["ido_s"], adat["huto"], "nyugta_jott", f"tartalek={adat['tartalek']}")
+        allapot_jott(kliens, adat)
 
 
 if __name__ == "__main__":
-    uj_szabaly(SZABALY_NEV)                 # rossz név esetén itt álljon le hibaüzenettel
     kliens = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="felugyelo")
     kliens.on_connect = csatlakozott
     kliens.on_message = uzenet_jott
