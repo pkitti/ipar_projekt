@@ -1,0 +1,266 @@
+# ================================================================
+#  LABORHŰTŐ-PARK SZIMULÁTOR  (1. hét)
+#
+#  Mit csinál?
+#    Négy laborhűtőt szimulál egy napon át, 5 másodperces lépésekben.
+#    Minden lépésben kiszámolja a hűtők hőmérsékletét, "megméri" őket
+#    (zajjal együtt), és mindent naplóz két CSV-fájlba:
+#      logs/meresek.csv    - minden mérés
+#      logs/esemenyek.csv  - a valódi események (ajtó, hiba, 8 °C átlépése)
+#
+#  Minden hűtőnél két hőmérsékletet követünk:
+#    termék  = a hűtő tartalma. Lassan változik. A minták szempontjából ez számít.
+#    levegő  = ezt méri az érzékelő. Ajtónyitáskor gyorsan felmelegszik,
+#              utána gyorsan visszaáll.
+#
+#  Indítás:  python simulator.py
+# ================================================================
+
+import csv
+import os
+import random
+
+
+# ----------------------------------------------------------------
+# 1. PARAMÉTEREK  (itt lehet mindent állítani)
+# ----------------------------------------------------------------
+
+LEPES = 5                  # egy lépés hossza = mintavételi idő (másodperc)
+IDOTARTAM_ORA = 24         # ennyi órát szimulálunk
+SEED = 42                  # véletlen mag: ugyanaz a szám -> ugyanaz az eredmény
+
+SZOBA = 22.0               # a szoba hőmérséklete (°C)
+HATAR = 8.0                # a megengedett felső határ (°C)
+
+# Termosztát: 6 °C fölött bekapcsol a hűtés, 4 °C alatt kikapcsol
+TERMOSZTAT_BE = 6.0
+TERMOSZTAT_KI = 4.0
+
+# Hőmodell
+MELEGEDES_ZART = 0.0001    # milyen gyorsan melegszik a termék zárt ajtónál
+MELEGEDES_NYITOTT = 0.0004 # ... és nyitott ajtónál
+KOMPRESSZOR_HUTES = 0.004  # mennyit hűt a kompresszor másodpercenként (°C/s)
+TARTALEK_HUTES = 0.003     # mennyit hűt a tartalék egység (°C/s)
+LEVEGO_MELEGEDES = 0.003   # nyitott ajtónál milyen gyorsan melegszik a levegő
+LEVEGO_VISSZAALLAS = 0.95  # zárt ajtónál lépésenként ennyiszeresére csökken a többlet
+
+# Érzékelő
+ZAJ = 0.2                  # a mérési zaj szórása (°C)
+
+# Ajtónyitás (csak munkaidőben, 7 és 18 óra között)
+AJTO_ESELY = 2 * LEPES / 3600   # óránként átlag 2 nyitás -> ennyi az esély lépésenként
+AJTO_MIN = 20              # legrövidebb nyitás (s)
+AJTO_MAX = 90              # leghosszabb nyitás (s)
+
+# Kompresszorhibák: melyik hűtő, hány órakor romlik el, hány óra múlva javítják
+HIBAK = [
+    {"huto": 2, "kezdet": 10.0, "javitas_utan": 2.0},
+    {"huto": 4, "kezdet": 15.5, "javitas_utan": 1.5},
+]
+
+# Tartalék hűtőegység kézi bekapcsolása (csak 1. heti teszt;
+# a 2. héttől ezt a felügyelő program kapcsolja be MQTT-parancsra)
+TARTALEK_BE = [
+    {"huto": 4, "ido": 16.0},
+]
+
+
+# ----------------------------------------------------------------
+# 2. A HŰTŐK KEZDŐÁLLAPOTA
+#    Minden hűtő egy szótár (dict). A "szorzo" azt adja meg, hogy
+#    mennyivel jobban vagy rosszabbul szigetel az átlagnál.
+# ----------------------------------------------------------------
+
+def uj_huto(azonosito, szorzo, kezdo_homerseklet):
+    return {
+        "id": azonosito,
+        "szorzo": szorzo,
+        "termek": kezdo_homerseklet,   # a tartalom hőmérséklete
+        "levego_tobblet": 0.0,         # mennyivel melegebb a levegő a terméknél
+        "hutes_kell": False,           # a termosztát hűtést kér-e
+        "hibas": False,                # elromlott-e a kompresszor
+        "tartalek": False,             # be van-e kapcsolva a tartalék egység
+        "ajto_hatra": 0,               # hány másodpercig van még nyitva az ajtó
+        "termek_felett": False,        # a termék most 8 °C felett van-e
+        "levego_felett": False,        # a levegő most 8 °C felett van-e
+    }
+
+hutok = [
+    uj_huto(1, 1.00, 5.0),
+    uj_huto(2, 1.10, 4.5),
+    uj_huto(3, 0.90, 5.5),
+    uj_huto(4, 1.05, 4.8),
+]
+
+esemenyek = []   # ide gyűjtjük a valódi eseményeket
+
+
+# ----------------------------------------------------------------
+# 3. SEGÉDFÜGGVÉNYEK
+# ----------------------------------------------------------------
+
+def ora_perc(mp):
+    """Másodpercből olvasható időt csinál: 37800 -> '10:30:00'."""
+    mp = int(mp)
+    return f"{mp // 3600:02d}:{mp % 3600 // 60:02d}:{mp % 60:02d}"
+
+
+def esemeny(ido, huto, mi_tortent, megjegyzes=""):
+    """Felír egy valódi eseményt a listába."""
+    esemenyek.append({"ido_s": ido, "ido": ora_perc(ido), "huto": huto["id"],
+                      "esemeny": mi_tortent, "megjegyzes": megjegyzes})
+
+
+def levego(huto):
+    """A levegő hőmérséklete = termék + az ajtónyitás miatti többlet."""
+    return huto["termek"] + huto["levego_tobblet"]
+
+
+# ----------------------------------------------------------------
+# 4. ESEMÉNYEK KEZELÉSE  (hiba, javítás, tartalék, ajtó)
+# ----------------------------------------------------------------
+
+def esemenyek_kezelese(huto, ido):
+    ora = ido / 3600
+
+    # Kompresszorhiba kezdete és javítása
+    for h in HIBAK:
+        if h["huto"] != huto["id"]:
+            continue
+        if h["kezdet"] * 3600 == ido:
+            huto["hibas"] = True
+            esemeny(ido, huto, "kompresszorhiba_kezdete")
+        if (h["kezdet"] + h["javitas_utan"]) * 3600 == ido:
+            huto["hibas"] = False
+            huto["tartalek"] = False
+            esemeny(ido, huto, "kompresszor_javitva")
+
+    # Tartalék kézi bekapcsolása
+    for t in TARTALEK_BE:
+        if t["huto"] == huto["id"] and t["ido"] * 3600 == ido:
+            huto["tartalek"] = True
+            esemeny(ido, huto, "tartalek_be", "kézi teszt")
+
+    # Ajtó: ha nyitva van, fogy a hátralévő idő; ha lejárt, becsukódik
+    if huto["ajto_hatra"] > 0:
+        huto["ajto_hatra"] -= LEPES
+        if huto["ajto_hatra"] <= 0:
+            esemeny(ido, huto, "ajto_zarul")
+    # Ha zárva van, munkaidőben kis eséllyel kinyitják
+    elif 7 <= ora < 18 and random.random() < AJTO_ESELY:
+        huto["ajto_hatra"] = random.randint(AJTO_MIN, AJTO_MAX)
+        esemeny(ido, huto, "ajto_nyilik", f"{huto['ajto_hatra']} s")
+
+
+# ----------------------------------------------------------------
+# 5. A HŐMODELL: egy hűtő egy lépése
+# ----------------------------------------------------------------
+
+def homerseklet_frissites(huto):
+    ajto_nyitva = huto["ajto_hatra"] > 0
+
+    # a) A termék melegszik: minél nagyobb a különbség a szobához képest,
+    #    annál gyorsabban. Nyitott ajtónál gyorsabban.
+    if ajto_nyitva:
+        melegedes = MELEGEDES_NYITOTT
+    else:
+        melegedes = MELEGEDES_ZART
+    huto["termek"] += LEPES * melegedes * huto["szorzo"] * (SZOBA - huto["termek"])
+
+    # b) Hűtés, ha a termosztát kéri: a kompresszor, vagy ha az hibás,
+    #    a tartalék egység (ha be van kapcsolva).
+    if huto["hutes_kell"]:
+        if not huto["hibas"]:
+            huto["termek"] -= LEPES * KOMPRESSZOR_HUTES
+        elif huto["tartalek"]:
+            huto["termek"] -= LEPES * TARTALEK_HUTES
+
+    # c) A levegő: nyitott ajtónál gyorsan melegszik, zárt ajtónál visszaáll
+    if ajto_nyitva:
+        huto["levego_tobblet"] += LEPES * LEVEGO_MELEGEDES * (SZOBA - levego(huto))
+    else:
+        huto["levego_tobblet"] *= LEVEGO_VISSZAALLAS
+
+    # d) Termosztát: a levegő hőmérséklete alapján kapcsol
+    if levego(huto) > TERMOSZTAT_BE:
+        huto["hutes_kell"] = True
+    if levego(huto) < TERMOSZTAT_KI:
+        huto["hutes_kell"] = False
+
+
+# ----------------------------------------------------------------
+# 6. A 8 °C-OS HATÁR ÁTLÉPÉSÉNEK NAPLÓZÁSA
+#    Csak a változást írjuk fel: amikor fölé megy, és amikor visszajön.
+# ----------------------------------------------------------------
+
+def hatar_figyeles(huto, ido):
+    megjegyzes = "kompresszorhiba alatt" if huto["hibas"] else ""
+
+    if huto["termek"] > HATAR and not huto["termek_felett"]:
+        huto["termek_felett"] = True
+        esemeny(ido, huto, "termek_8C_felett", megjegyzes)
+    if huto["termek"] <= HATAR and huto["termek_felett"]:
+        huto["termek_felett"] = False
+        esemeny(ido, huto, "termek_8C_ala", megjegyzes)
+
+    if levego(huto) > HATAR and not huto["levego_felett"]:
+        huto["levego_felett"] = True
+        esemeny(ido, huto, "levego_8C_felett", megjegyzes)
+    if levego(huto) <= HATAR and huto["levego_felett"]:
+        huto["levego_felett"] = False
+        esemeny(ido, huto, "levego_8C_ala", megjegyzes)
+
+
+# ----------------------------------------------------------------
+# 7. EGY LÉPÉS AZ ÖSSZES HŰTŐRE
+#    Visszaadja a mérések listáját. A 2. héten ezt fogjuk MQTT-n elküldeni.
+# ----------------------------------------------------------------
+
+def egy_lepes(ido):
+    meresek = []
+    for huto in hutok:
+        esemenyek_kezelese(huto, ido)
+        homerseklet_frissites(huto)
+        hatar_figyeles(huto, ido)
+
+        # Az érzékelő: a levegő hőmérséklete + véletlen zaj, egy tizedesre kerekítve
+        mert = round(levego(huto) + random.gauss(0, ZAJ), 1)
+
+        meresek.append({
+            "ido_s": ido,
+            "ido": ora_perc(ido),
+            "huto": huto["id"],
+            "termek_C": round(huto["termek"], 3),
+            "levego_C": round(levego(huto), 3),
+            "mert_C": mert,
+            "hutes_kell": int(huto["hutes_kell"]),
+            "kompresszor_hibas": int(huto["hibas"]),
+            "tartalek": int(huto["tartalek"]),
+            "ajto_nyitva": int(huto["ajto_hatra"] > 0),
+        })
+    return meresek
+
+
+# ----------------------------------------------------------------
+# 8. FŐPROGRAM: lefuttatja a napot és elmenti a naplókat
+# ----------------------------------------------------------------
+
+if __name__ == "__main__":
+    random.seed(SEED)
+    os.makedirs("logs", exist_ok=True)
+
+    osszes_meres = []
+    for ido in range(0, IDOTARTAM_ORA * 3600, LEPES):
+        osszes_meres.extend(egy_lepes(ido))
+
+    with open("logs/meresek.csv", "w", newline="", encoding="utf-8") as f:
+        iro = csv.DictWriter(f, fieldnames=osszes_meres[0].keys())
+        iro.writeheader()
+        iro.writerows(osszes_meres)
+
+    with open("logs/esemenyek.csv", "w", newline="", encoding="utf-8") as f:
+        iro = csv.DictWriter(f, fieldnames=["ido_s", "ido", "huto", "esemeny", "megjegyzes"])
+        iro.writeheader()
+        iro.writerows(esemenyek)
+
+    print(f"Kész: {len(osszes_meres)} mérés és {len(esemenyek)} esemény mentve a logs mappába.")
