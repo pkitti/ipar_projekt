@@ -13,12 +13,18 @@
 #    levegő  = ezt méri az érzékelő. Ajtónyitáskor gyorsan felmelegszik,
 #              utána gyorsan visszaáll.
 #
-#  Indítás:  python simulator.py
+#  Indítás:  előbb a broker (mosquitto -c mosquitto.conf -v), utána
+#             python simulator.py
 # ================================================================
 
 import csv
+import json
 import os
+import queue
 import random
+import time
+
+import paho.mqtt.client as mqtt
 
 
 # ----------------------------------------------------------------
@@ -60,9 +66,7 @@ HIBAK = [
 
 # Tartalék hűtőegység kézi bekapcsolása (csak 1. heti teszt;
 # a 2. héttől ezt a felügyelő program kapcsolja be MQTT-parancsra)
-TARTALEK_BE = [
-    {"huto": 4, "ido": 16.0},
-]
+TARTALEK_BE = []   # kikapcsolva: a tartalékot a felügyelő kapcsolja MQTT-parancsra
 
 
 # ----------------------------------------------------------------
@@ -242,17 +246,45 @@ def egy_lepes(ido):
 
 
 # ----------------------------------------------------------------
-# 8. FŐPROGRAM: lefuttatja a napot és elmenti a naplókat
+# 8. MQTT: a mérések kiküldése és a parancsok fogadása
 # ----------------------------------------------------------------
 
-if __name__ == "__main__":
-    random.seed(SEED)
-    os.makedirs("logs", exist_ok=True)
+BROKER = "localhost"   # a broker címe (ha másik gépen fut, annak az IP-címe)
+PORT = 1883
+GYORSITAS = 100        # 100x gyorsabb a valós időnél: egy nap kb. 14 perc
 
-    osszes_meres = []
-    for ido in range(0, IDOTARTAM_ORA * 3600, LEPES):
-        osszes_meres.extend(egy_lepes(ido))
+# A beérkező parancsok sora. A parancsokat egy háttérszál fogadja,
+# ezért nem módosítja közvetlenül a hűtőket, csak beteszi ide a parancsot.
+# A főciklus minden lépés elején innen veszi ki és hajtja végre őket.
+parancsok = queue.Queue()
 
+
+def parancs_jott(kliens, userdata, msg):
+    """Akkor fut le, amikor üzenet érkezik a labor/huto/<id>/parancs topicra."""
+    huto_id = int(msg.topic.split("/")[2])        # labor/huto/2/parancs -> 2
+    adat = json.loads(msg.payload)
+    parancsok.put((huto_id, adat["parancs"]))
+
+
+def parancsok_vegrehajtasa(kliens, ido):
+    """Végrehajtja a sorban várakozó parancsokat, és nyugtát küld róluk."""
+    while not parancsok.empty():
+        huto_id, parancs = parancsok.get()
+        huto = hutok[huto_id - 1]
+        if parancs == "tartalek_be":
+            huto["tartalek"] = True
+        elif parancs == "tartalek_ki":
+            huto["tartalek"] = False
+        else:
+            print(f"Ismeretlen parancs: {parancs}")
+            continue
+        esemeny(ido, huto, parancs, "MQTT-parancs")
+        nyugta = {"huto": huto_id, "tartalek": int(huto["tartalek"]), "ido_s": ido}
+        kliens.publish(f"labor/huto/{huto_id}/allapot", json.dumps(nyugta), qos=1)
+
+
+def naplok_mentese(osszes_meres):
+    """A mérések és a valódi események mentése CSV-be (a kiértékeléshez)."""
     with open("logs/meresek.csv", "w", newline="", encoding="utf-8") as f:
         iro = csv.DictWriter(f, fieldnames=osszes_meres[0].keys())
         iro.writeheader()
@@ -263,4 +295,47 @@ if __name__ == "__main__":
         iro.writeheader()
         iro.writerows(esemenyek)
 
-    print(f"Kész: {len(osszes_meres)} mérés és {len(esemenyek)} esemény mentve a logs mappába.")
+    print(f"Mentve: {len(osszes_meres)} mérés és {len(esemenyek)} esemény a logs mappába.")
+
+
+# ----------------------------------------------------------------
+# 9. FŐPROGRAM
+# ----------------------------------------------------------------
+
+if __name__ == "__main__":
+    random.seed(SEED)
+    os.makedirs("logs", exist_ok=True)
+
+    # Csatlakozás a brokerhez, feliratkozás a parancsokra
+    kliens = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="szimulator")
+    kliens.on_message = parancs_jott
+    kliens.connect(BROKER, PORT)
+    kliens.subscribe("labor/huto/+/parancs", qos=1)
+    kliens.loop_start()                  # háttérszálon fogadja az üzeneteket
+    print(f"Szimulátor elindult ({GYORSITAS}x gyorsítás). Leállítás: Ctrl+C")
+
+    osszes_meres = []
+    try:
+        for ido in range(0, IDOTARTAM_ORA * 3600, LEPES):
+            parancsok_vegrehajtasa(kliens, ido)
+
+            for m in egy_lepes(ido):
+                osszes_meres.append(m)
+                # Csak a mért (zajos) érték megy ki, a valódi értékek csak a CSV-be
+                uzenet = {"huto": m["huto"], "ido_s": m["ido_s"], "homerseklet_C": m["mert_C"]}
+                kliens.publish(f"labor/huto/{m['huto']}/homerseklet", json.dumps(uzenet), qos=1)
+
+            # Óránként egy rövid kiírás, hogy lássuk, hol tart
+            if ido % 3600 == 0:
+                print(f"  szimulált idő: {ora_perc(ido)}")
+
+            time.sleep(LEPES / GYORSITAS)
+
+    except KeyboardInterrupt:
+        print("Leállítva. A naplók mentése...")
+
+    finally:
+        kliens.loop_stop()
+        kliens.disconnect()
+        if osszes_meres:
+            naplok_mentese(osszes_meres)
