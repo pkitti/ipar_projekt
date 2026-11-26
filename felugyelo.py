@@ -48,6 +48,7 @@ HUTOK = [1, 2, 3, 4]
 KUSZOB = 8.0             # °C
 ABLAK = 24               # mozgóátlag ablakmérete (24 mérés = 2 perc)
 N_EGYMAS_UTAN = 24       # ennyi egymást követő magas mérés kell (2 perc)
+MAX_UJRAKULDES = 5       # ennyi sikertelen újraküldés után eszkalál
 
 # A beavatkozás és a hatásellenőrzés paraméterei (szimulált időben)
 SAV_ALSO = 2.0           # °C, a megengedett sáv alja
@@ -91,6 +92,7 @@ def uj_huto_allapot():
         "ref_atlag": None,              # az átlag a beavatkozás pillanatában
         "ref_ido": None,                # a beavatkozás (nyugta) ideje
         "savban_ota": None,             # mióta van a sávban (None = nincs a sávban)
+        "ujrakuldes": 0,                # hányszor küldtük újra a parancsot nyugta nélkül
     }
 
 
@@ -174,14 +176,21 @@ def meres_feldolgozasa(kliens, adat):
             a["riasztas_ido"] = t
             naploz(t, h, "riasztas_kezdete", ertek)
             riasztas_kuldes(kliens, h, t, "riaszt")
+            a["ujrakuldes"] = 0
             parancs_kuldes(kliens, h, t, "tartalek_be")
             allapot_valtas(h, t, "RIASZT")
 
-    # --- RIASZT: várjuk a nyugtát; ha nem jön, újraküldjük a parancsot ---
+    # --- RIASZT: várjuk a nyugtát; ha nem jön, újraküldjük, de csak néhányszor ---
     elif a["allapot"] == "RIASZT":
         if t - a["parancs_ido"] >= NYUGTA_VARAS_S:
-            naploz(t, h, "nincs_nyugta", "parancs újraküldése")
-            parancs_kuldes(kliens, h, t, "tartalek_be")
+            a["ujrakuldes"] += 1
+            if a["ujrakuldes"] > MAX_UJRAKULDES:
+                naploz(t, h, "beavatkozo_nem_elerheto", "emberi beavatkozás kell")
+                a["savban_ota"] = None
+                allapot_valtas(h, t, "ESZKALACIO")
+            else:
+                naploz(t, h, "nincs_nyugta", f"{a['ujrakuldes']}. újraküldés")
+                parancs_kuldes(kliens, h, t, "tartalek_be")
 
     # --- BEAVATKOZVA: csökken-e a hőmérséklet? ---
     elif a["allapot"] == "BEAVATKOZVA":

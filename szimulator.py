@@ -22,6 +22,7 @@ import json
 import os
 import queue
 import random
+import sys
 import time
 
 import paho.mqtt.client as mqtt
@@ -32,8 +33,7 @@ import paho.mqtt.client as mqtt
 # ----------------------------------------------------------------
 
 LEPES = 5                  # egy lépés hossza = mintavételi idő (másodperc)
-IDOTARTAM_ORA = 24
-GYORSITAS = 100
+IDOTARTAM_ORA = 24         # ennyi órát szimulálunk
 SEED = 42                  # véletlen mag: ugyanaz a szám -> ugyanaz az eredmény
 
 SZOBA = 22.0               # a szoba hőmérséklete (°C)
@@ -132,17 +132,17 @@ def esemenyek_kezelese(huto, ido):
     for h in HIBAK:
         if h["huto"] != huto["id"]:
             continue
-        if h["kezdet"] * 3600 == ido:
+        if round(h["kezdet"] * 3600) == ido:
             huto["hibas"] = True
             esemeny(ido, huto, "kompresszorhiba_kezdete")
-        if (h["kezdet"] + h["javitas_utan"]) * 3600 == ido:
+        if round((h["kezdet"] + h["javitas_utan"]) * 3600) == ido:
             huto["hibas"] = False
             huto["tartalek"] = False
             esemeny(ido, huto, "kompresszor_javitva")
 
     # Tartalék kézi bekapcsolása
     for t in TARTALEK_BE:
-        if t["huto"] == huto["id"] and t["ido"] * 3600 == ido:
+        if t["huto"] == huto["id"] and round(t["ido"] * 3600) == ido:
             huto["tartalek"] = True
             esemeny(ido, huto, "tartalek_be", "kézi teszt")
 
@@ -300,20 +300,74 @@ def naplok_mentese(osszes_meres):
 
 
 # ----------------------------------------------------------------
-# 9. FŐPROGRAM
+# 9. FORGATÓKÖNYVEK  (hibainjektálás, útmutató 12.3)
+#    Parancssorból választható:  python szimulator.py <forgatókönyv> <seed>
+#    pl.  python szimulator.py veletlen 17
+# ----------------------------------------------------------------
+
+FORGATOKONYVEK = {
+    "alap":        "két hiba munkaidőben: 2. hűtő 10:00, 4. hűtő 15:30",
+    "veletlen":    "1–2 véletlen hiba, időpontjuk és helyük a seedből",
+    "ejszaka":     "hiba éjjel 02:00-kor, amikor nincs ajtónyitás",
+    "ket_hiba":    "két hűtő egyszerre hibásodik meg 11:00-kor",
+    "hosszu_ajto": "nincs hiba, de az ajtónyitások hosszúak (2,5–3,5 perc)",
+}
+
+
+def forgatokonyv_beallitasa(nev, seed):
+    """A HIBAK listát és az ajtónyitás paramétereit állítja be a forgatókönyv szerint."""
+    global HIBAK, AJTO_MIN, AJTO_MAX
+
+    if nev == "alap":
+        pass                                          # marad a fájl elején megadott HIBAK
+    elif nev == "veletlen":
+        sorsolo = random.Random(seed + 1000)          # külön véletlen, hogy a zajt ne zavarja
+        HIBAK = []
+        for _ in range(sorsolo.randint(1, 2)):
+            HIBAK.append({"huto": sorsolo.randint(1, 4),
+                          "kezdet": sorsolo.randint(1 * 60, 20 * 60) / 60,   # 01:00 és 20:00 között, egész percre
+                          "javitas_utan": sorsolo.choice([1.0, 1.5, 2.0])})
+    elif nev == "ejszaka":
+        HIBAK = [{"huto": 1, "kezdet": 2.0, "javitas_utan": 2.0}]
+    elif nev == "ket_hiba":
+        HIBAK = [{"huto": 1, "kezdet": 11.0, "javitas_utan": 1.5},
+                 {"huto": 3, "kezdet": 11.0, "javitas_utan": 1.5}]
+    elif nev == "hosszu_ajto":
+        HIBAK = []
+        AJTO_MIN, AJTO_MAX = 150, 210
+    else:
+        raise ValueError(f"Ismeretlen forgatókönyv: {nev}. Lehetőségek: {', '.join(FORGATOKONYVEK)}")
+
+
+# ----------------------------------------------------------------
+# 10. FŐPROGRAM
 # ----------------------------------------------------------------
 
 if __name__ == "__main__":
+    # Parancssori paraméterek (ha nincsenek megadva: alap forgatókönyv, SEED a fájl elejéről)
+    forgatokonyv = sys.argv[1] if len(sys.argv) > 1 else "alap"
+    if len(sys.argv) > 2:
+        SEED = int(sys.argv[2])
+    forgatokonyv_beallitasa(forgatokonyv, SEED)
+    print(f"Forgatókönyv: {forgatokonyv} ({FORGATOKONYVEK[forgatokonyv]}), seed: {SEED}")
+    for h in HIBAK:
+        print(f"  beállított hiba: {h['huto']}. hűtő, {ora_perc(h['kezdet'] * 3600)}, "
+              f"javítás {h['javitas_utan']} óra múlva")
+
     random.seed(SEED)
     os.makedirs("logs", exist_ok=True)
 
     # Csatlakozás a brokerhez, feliratkozás a parancsokra
+    def csatlakozott(kliens, userdata, flags, reason_code, properties):
+        # A feliratkozás itt van, így minden (újra)csatlakozáskor megismétlődik
+        kliens.subscribe("labor/huto/+/parancs", qos=1)
+        print("  Szimulátor csatlakozott a brokerhez, feliratkozott a parancsokra.")
+
     kliens = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="szimulator")
+    kliens.on_connect = csatlakozott
     kliens.on_message = parancs_jott
     kliens.connect(BROKER, PORT)
-    kliens.subscribe("labor/huto/+/parancs", qos=1)
-    kliens.loop_start()                  # háttérszálon fogadja az üzeneteket
-    print(f"Szimulátor elindult ({GYORSITAS}x gyorsítás). Leállítás: Ctrl+C")
+    kliens.loop_start()
 
     osszes_meres = []
     try:
