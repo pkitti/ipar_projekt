@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> NORMAL
+    NORMAL --> RIASZT : a szabály riaszt / tartalek_be küldése
+    RIASZT --> RIASZT : nincs nyugta 30 s alatt / parancs újra (max. 5x)
+    RIASZT --> BEAVATKOZVA : nyugta jött (tartalek=1)
+    RIASZT --> ESZKALACIO : 5 sikertelen újraküldés
+    BEAVATKOZVA --> HATAS_IGAZOLVA : a 2 perces átlag ≥ 0,2 °C-kal csökkent
+    BEAVATKOZVA --> ESZKALACIO : 10 perc alatt sem csökkent
+    HATAS_IGAZOLVA --> NORMAL : 10 percig a 2–8 °C-os sávban / tartalek_ki
+    ESZKALACIO --> NORMAL : 10 percig a sávban / tartalek_ki
+    BEAVATKOZVA --> NORMAL : javítás jelzése
+    HATAS_IGAZOLVA --> NORMAL : javítás jelzése
+    ESZKALACIO --> NORMAL : javítás jelzése

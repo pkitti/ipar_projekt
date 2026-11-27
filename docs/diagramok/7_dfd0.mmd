@@ -1,0 +1,19 @@
+flowchart LR
+    ERZ["Hűtők érzékelői"]:::ent
+    TART["Tartalék hűtőegységek"]:::ent
+    UZ["Üzemeltető (laboros)"]:::ent
+    KARB["Karbantartó"]:::ent
+    P(("0<br/>Hűtőfelügyeleti<br/>rendszer")):::proc
+    D[("D1 Naplók<br/>(mérések, riasztások)")]:::store
+
+    ERZ -- "mért hőmérséklet" --> P
+    P -- "tartalek_be / tartalek_ki parancs" --> TART
+    TART -- "nyugta" --> P
+    P -- "riasztások, állapot (műszerfal)" --> UZ
+    P -- "eszkalációs értesítés" --> KARB
+    KARB -- "javítás jelzése" --> P
+    P -- "események" --> D
+
+    classDef ent fill:#f3f3f3,stroke:#555,color:#111;
+    classDef proc fill:#e8f1fb,stroke:#2e75b6,stroke-width:2px,color:#111;
+    classDef store fill:#fff8e1,stroke:#b58900,color:#111;

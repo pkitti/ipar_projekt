@@ -1,0 +1,20 @@
+flowchart LR
+    subgraph IBD["ibd [blokk] Hűtőfelügyeleti rendszer"]
+        HUTO["huto : Huto [4]"]
+        ERZ["erzekelo : Erzekelo [4]"]
+        BR["broker : MQTT_broker"]
+        FEL["felugyelo : Felugyelo"]
+        TART["tartalek : Tartalek_egyseg [4]"]
+        MUSZ["muszerfal : Muszerfal"]
+        NAP[("naplo : Naplo")]
+    end
+    HUTO -- "hőmérséklet (fizikai)" --> ERZ
+    ERZ -- "labor/huto/{id}/homerseklet<br/>{huto, ido_s, homerseklet_C}" --> BR
+    BR -- "homerseklet, allapot" --> FEL
+    FEL -- "labor/huto/{id}/parancs<br/>{parancs: tartalek_be | tartalek_ki}" --> BR
+    FEL -- "labor/huto/{id}/riasztas<br/>{allapot: riaszt | normal}" --> BR
+    BR -- "parancs" --> TART
+    TART -- "labor/huto/{id}/allapot<br/>{tartalek, ok: parancs | javitas}" --> BR
+    TART -- "hűtés (fizikai)" --> HUTO
+    BR -- "labor/huto/#" --> MUSZ
+    FEL -- "események" --> NAP

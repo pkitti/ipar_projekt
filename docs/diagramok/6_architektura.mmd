@@ -1,0 +1,30 @@
+flowchart LR
+    subgraph LABOR["Labor – célrendszer (a projektben szimulálva: szimulator.py)"]
+        direction TB
+        subgraph H1["1. hűtő"]
+            S1["DS18B20<br/>hőmérő"] --> E1["ESP32<br/>Wi-Fi, MQTT"]
+            E1 --> R1["Relé →<br/>tartalék egység"]
+        end
+        subgraph H2["2–4. hűtő (azonos felépítés)"]
+            S2["hőmérő"] --> E2["ESP32"]
+            E2 --> R2["relé → tartalék"]
+        end
+    end
+    subgraph SZERVER["Labor-szerver / PC (helyi hálózat)"]
+        BR["Mosquitto broker<br/>:1883, QoS 1"]
+        FEL["Felügyelő<br/>felugyelo.py<br/>szabalyok.py"]
+        MUSZ["Műszerfal<br/>muszerfal.py (Streamlit)<br/>http://:8501"]
+        NAP[("Naplók<br/>CSV, mosquitto.log")]
+    end
+    USER["Laboros /<br/>üzemeltető"]
+
+    E1 -- "labor/huto/1/homerseklet" --> BR
+    E2 -- "labor/huto/2..4/homerseklet" --> BR
+    BR -- "labor/huto/+/parancs" --> E1
+    BR -- "parancs" --> E2
+    E1 -- "labor/huto/1/allapot (nyugta)" --> BR
+    BR <--> FEL
+    BR -- "labor/huto/#" --> MUSZ
+    FEL --> NAP
+    BR --> NAP
+    MUSZ -- "állapot, riasztás" --> USER

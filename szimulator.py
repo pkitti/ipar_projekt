@@ -252,7 +252,7 @@ def egy_lepes(ido):
 
 BROKER = "localhost"   # a broker címe (ha másik gépen fut, annak az IP-címe)
 PORT = 1883
-GYORSITAS = 100        # 100x gyorsabb a valós időnél: egy nap kb. 14 perc
+GYORSITAS = 300        # 100x gyorsabb a valós időnél: egy nap kb. 14 perc
 
 # A beérkező parancsok sora. A parancsokat egy háttérszál fogadja,
 # ezért nem módosítja közvetlenül a hűtőket, csak beteszi ide a parancsot.

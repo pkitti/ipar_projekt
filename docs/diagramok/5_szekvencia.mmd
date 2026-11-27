@@ -1,0 +1,26 @@
+sequenceDiagram
+    autonumber
+    participant S as Szimulátor<br/>(hűtő + érzékelő + tartalék)
+    participant B as MQTT broker
+    participant F as Felügyelő
+    participant M as Műszerfal
+    loop minden 5 s-ban, hűtőnként
+        S->>B: PUBLISH labor/huto/2/homerseklet (QoS 1)
+        B->>F: továbbítás
+        B->>M: továbbítás
+        F->>F: szabály.frissit(érték)
+    end
+    Note over F: a szabály riaszt (felfutó él)
+    F->>B: PUBLISH labor/huto/2/riasztas {riaszt}
+    F->>B: PUBLISH labor/huto/2/parancs {tartalek_be}
+    B->>M: riasztás megjelenítése
+    B->>S: parancs
+    S->>S: tartalék bekapcsolása
+    S->>B: PUBLISH labor/huto/2/allapot {tartalek=1}
+    B->>F: nyugta
+    Note over F: BEAVATKOZVA, hatás figyelése
+    Note over F: az átlag csökken: HATAS_IGAZOLVA
+    Note over F: 10 perc a sávban
+    F->>B: PUBLISH parancs {tartalek_ki}, riasztas {normal}
+    B->>S: parancs
+    S->>B: allapot {tartalek=0}

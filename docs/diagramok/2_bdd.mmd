@@ -1,0 +1,68 @@
+classDiagram
+    direction TB
+    class Hutofelugyeleti_rendszer {
+        <<block>>
+    }
+    class Huto {
+        <<block>>
+        termek_C
+        levego_C
+        kompresszor_hibas
+    }
+    class Erzekelo {
+        <<block>>
+        mintavetel = 5 s
+        zaj_sigma = 0,2 C
+        meres()
+    }
+    class Tartalek_egyseg {
+        <<block>>
+        allapot : be/ki
+        tartalek_be()
+        tartalek_ki()
+    }
+    class MQTT_broker {
+        <<block>>
+        port = 1883
+        QoS = 1
+    }
+    class Felugyelo {
+        <<block>>
+        allapotgep
+        meres_feldolgozasa()
+        parancs_kuldes()
+    }
+    class Riasztasi_szabaly {
+        <<block>>
+        kuszob = 8 C
+        frissit(ertek) bool
+    }
+    class FixKuszob {
+        <<block>>
+    }
+    class MozgoAtlag {
+        <<block>>
+        ablak
+    }
+    class EgymastKoveto {
+        <<block>>
+        n
+    }
+    class Muszerfal {
+        <<block>>
+    }
+    class Naplo {
+        <<block>>
+        riasztasok.csv
+    }
+    Hutofelugyeleti_rendszer *-- "4" Huto
+    Hutofelugyeleti_rendszer *-- "4" Erzekelo
+    Hutofelugyeleti_rendszer *-- "4" Tartalek_egyseg
+    Hutofelugyeleti_rendszer *-- "1" MQTT_broker
+    Hutofelugyeleti_rendszer *-- "1" Felugyelo
+    Hutofelugyeleti_rendszer *-- "1" Muszerfal
+    Hutofelugyeleti_rendszer *-- "1" Naplo
+    Felugyelo *-- "4" Riasztasi_szabaly : hutonkent egy
+    Riasztasi_szabaly <|-- FixKuszob
+    Riasztasi_szabaly <|-- MozgoAtlag
+    Riasztasi_szabaly <|-- EgymastKoveto

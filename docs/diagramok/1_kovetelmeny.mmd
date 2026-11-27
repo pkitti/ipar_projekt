@@ -1,0 +1,63 @@
+requirementDiagram
+
+requirement K1_Tarolas {
+    id: K1
+    text: "A termek homerseklete 2-8 C kozott maradjon"
+    risk: high
+    verifymethod: test
+}
+functionalRequirement K2_Riasztas {
+    id: K2
+    text: "Valodi hibara riasztas legfeljebb 5 percen belul a termek 8 C-os atlepesetol"
+    risk: high
+    verifymethod: test
+}
+functionalRequirement K3_Beavatkozas {
+    id: K3
+    text: "Riasztaskor a tartalek egyseg automatikus bekapcsolasa, hatasellenorzessel"
+    risk: medium
+    verifymethod: test
+}
+performanceRequirement K4_TevesRiasztas {
+    id: K4
+    text: "A teves riasztasok szama minimalis"
+    risk: medium
+    verifymethod: analysis
+}
+interfaceRequirement K5_Halozat {
+    id: K5
+    text: "A komponensek MQTT-n, a helyi halozaton kommunikalnak"
+    risk: low
+    verifymethod: demonstration
+}
+
+element Felugyelo {
+    type: "blokk: felugyelo.py"
+}
+element Szabaly {
+    type: "blokk: szabalyok.py"
+}
+element Tartalek {
+    type: "blokk: tartalek egyseg"
+}
+element Broker {
+    type: "blokk: Mosquitto broker"
+}
+element Kiserlet {
+    type: "teszt: kiertekeles.py (40 nap)"
+}
+element Ellenorzes {
+    type: "teszt: ellenorzes.py, pytest"
+}
+
+K1_Tarolas - derives -> K2_Riasztas
+K1_Tarolas - derives -> K3_Beavatkozas
+Szabaly - satisfies -> K2_Riasztas
+Szabaly - satisfies -> K4_TevesRiasztas
+Felugyelo - satisfies -> K3_Beavatkozas
+Tartalek - satisfies -> K3_Beavatkozas
+Broker - satisfies -> K5_Halozat
+Kiserlet - verifies -> K2_Riasztas
+Kiserlet - verifies -> K4_TevesRiasztas
+Ellenorzes - verifies -> K3_Beavatkozas
+Ellenorzes - verifies -> K1_Tarolas
