@@ -1,18 +1,5 @@
-# ================================================================
-#  MŰSZERFAL  (6. lépés)
-#
-#  Mit csinál?
-#    Egy weboldalon élőben mutatja a négy hűtőt:
-#      - az aktuális hőmérsékletet, a riasztási állapotot és a tartalékot,
-#      - a hőmérséklet-görbéket az utolsó szimulált órára,
-#      - a legutóbbi eseményeket (riasztás, parancs, nyugta).
-#    Az adatokat MQTT-n kapja, ugyanúgy, mint a felügyelő.
-#
-#  Indítás (a virtuális környezetben, a broker után):
-#    streamlit run muszerfal.py
-#  A böngészőben megnyílik: http://localhost:8501
-#  Leállítás: Ctrl+C a terminálban
-# ================================================================
+
+# MŰSZERFAL
 
 import json
 from collections import deque
@@ -24,7 +11,7 @@ import streamlit as st
 BROKER = "localhost"
 PORT = 1883
 HUTOK = [1, 2, 3, 4]
-MEGORZES = 720          # hűtőnként ennyi mérést mutatunk (720 x 5 s = 1 szimulált óra)
+MEGORZES = 720
 
 
 def ora_perc(mp):
@@ -32,20 +19,15 @@ def ora_perc(mp):
     return f"{mp // 3600:02d}:{mp % 3600 // 60:02d}:{mp % 60:02d}"
 
 
-# ----------------------------------------------------------------
 # 1. MQTT-KLIENS A HÁTTÉRBEN
-#    A Streamlit minden frissítéskor újrafuttatja a fájlt. A @st.cache_resource
-#    miatt az MQTT-kliens és az adatok csak EGYSZER jönnek létre, és
-#    a frissítések között megmaradnak.
-# ----------------------------------------------------------------
 
 @st.cache_resource
 def adatok_es_kliens():
     adatok = {
-        "meresek": {h: deque(maxlen=MEGORZES) for h in HUTOK},   # (idő, hőmérséklet)
+        "meresek": {h: deque(maxlen=MEGORZES) for h in HUTOK},
         "riaszt": {h: False for h in HUTOK},
         "tartalek": {h: False for h in HUTOK},
-        "esemenyek": deque(maxlen=12),                           # a legutóbbi események
+        "esemenyek": deque(maxlen=12),
     }
 
     def csatlakozott(kliens, userdata, flags, reason_code, properties):
@@ -53,8 +35,8 @@ def adatok_es_kliens():
 
     def uzenet_jott(kliens, userdata, msg):
         adat = json.loads(msg.payload)
-        h = int(msg.topic.split("/")[2])                 # labor/huto/2/... -> 2
-        tipus = msg.topic.split("/")[-1]                 # homerseklet / riasztas / parancs / allapot
+        h = int(msg.topic.split("/")[2])
+        tipus = msg.topic.split("/")[-1]
         t = adat.get("ido_s", 0)
 
         if tipus == "homerseklet":
@@ -73,24 +55,24 @@ def adatok_es_kliens():
     kliens.on_connect = csatlakozott
     kliens.on_message = uzenet_jott
     kliens.connect(BROKER, PORT)
-    kliens.loop_start()                                  # háttérszálon fogadja az üzeneteket
+    kliens.loop_start()
     return adatok
 
 
 adatok = adatok_es_kliens()
 
 
-# ----------------------------------------------------------------
 # 2. AZ OLDAL
-# ----------------------------------------------------------------
 
 st.set_page_config(page_title="Laborhűtő-felügyelet", layout="wide")
 st.title("Laborhűtő-park felügyelete")
 
 
-@st.fragment(run_every="1s")       # ez a rész másodpercenként frissül
+@st.fragment(run_every="1s")
 def elo_resz():
-    # --- Hűtőnként egy kártya: hőmérséklet, állapot, tartalék ---
+
+    # Hűtők állapotkártyái
+
     oszlopok = st.columns(len(HUTOK))
     for oszlop, h in zip(oszlopok, HUTOK):
         meresek = list(adatok["meresek"][h])
@@ -106,11 +88,13 @@ def elo_resz():
                 st.success("Rendben")
             st.caption("Tartalék: " + ("**BE**" if adatok["tartalek"][h] else "ki"))
 
-    # --- Hőmérséklet-görbék ---
+    # Hőmérséklet-görbék
+
     sorok = []
     for h in HUTOK:
         for t, ertek in list(adatok["meresek"][h]):
             sorok.append({"ido_ora": t / 3600, "huto": f"{h}. hűtő", "homerseklet_C": ertek})
+
     if sorok:
         df = pd.DataFrame(sorok).pivot_table(index="ido_ora", columns="huto", values="homerseklet_C")
         utolso = max(t for h in HUTOK for t, _ in list(adatok["meresek"][h])[-1:])
@@ -120,7 +104,8 @@ def elo_resz():
     else:
         st.info("Várakozás a mérésekre... Fut a broker és a szimulátor?")
 
-    # --- Legutóbbi események ---
+    # Legutóbbi események
+
     st.subheader("Legutóbbi események")
     esemenyek = list(adatok["esemenyek"])
     st.code("\n".join(esemenyek) if esemenyek else "Még nem történt esemény.", language=None)

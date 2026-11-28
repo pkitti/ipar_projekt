@@ -1,20 +1,5 @@
-# ================================================================
-#  FUTTATÓ: élő, zárt hurkos futások automatikusan  (útmutató 14.1, 4. pont)
-#
-#  Mit csinál?
-#    Seedenként és szabályonként elindítja a felügyelőt és a szimulátort
-#    (a "veletlen" forgatókönyvvel), megvárja a futás végét, majd a naplókat
-#    elmenti egy külön mappába:  eredmenyek/futasok/seed_<seed>_<szabaly>/
-#    Ezekből a zart_hurok.py számolja ki a beavatkozás mérőszámait.
-#
-#  Előfeltétel:
-#    - a broker fusson egy MÁSIK terminálban:  mosquitto -c mosquitto.conf
-#    - a műszerfal nem kell (de futhat)
-#    - a szimulator.py elején a GYORSITAS legyen 300 (egy futás kb. 5 perc)
-#
-#  Indítás:   python futtato.py
-#  (10 futás 300-szoros gyorsítással kb. 50 perc. Közben a gépet ne altasd el.)
-# ================================================================
+
+# FUTTATÓ: ÉLŐ, ZÁRT HURKOS FUTÁSOK AUTOMATIKUSAN
 
 import glob
 import os
@@ -25,11 +10,10 @@ import sys
 import time
 
 SEEDEK = [1, 2, 3, 4, 5]
-SZABALYOK = ["fix", "mozgoatlag"]       # a felügyelő parancssori nevei
+SZABALYOK = ["fix", "mozgoatlag"]
 FORGATOKONYV = "veletlen"
 KIMENET = "eredmenyek/futasok"
 
-# A gyerekfolyamatok UTF-8-ban írjanak (a magyar ékezetek miatt)
 KORNYEZET = dict(os.environ, PYTHONIOENCODING="utf-8")
 
 
@@ -49,6 +33,7 @@ if __name__ == "__main__":
     osszes = len(SEEDEK) * len(SZABALYOK)
     kezdes = time.time()
     db = 0
+
     for seed in SEEDEK:
         for szabaly in SZABALYOK:
             db += 1
@@ -56,31 +41,37 @@ if __name__ == "__main__":
             os.makedirs(mappa, exist_ok=True)
             print(f"[{db}/{osszes}] seed {seed}, szabály: {szabaly} ...", flush=True)
 
-            # Tiszta indulás: a régi naplók törlése
+            # Régi naplók törlése
+
             os.makedirs("logs", exist_ok=True)
             for f in glob.glob("logs/*.csv"):
                 os.remove(f)
 
-            # 1. A felügyelő indítása a háttérben (a kimenete fájlba megy)
+            # 1. A felügyelő indítása
+
             fel_ki = open(os.path.join(mappa, "felugyelo_kimenet.txt"), "w", encoding="utf-8")
             felugyelo = subprocess.Popen([sys.executable, "felugyelo.py", szabaly],
                                          stdout=fel_ki, stderr=subprocess.STDOUT, env=KORNYEZET)
-            time.sleep(3)                       # legyen ideje csatlakozni
+            time.sleep(3)
+
             if felugyelo.poll() is not None:
                 sys.exit(f"A felügyelő leállt indításkor, nézd meg: {mappa}/felugyelo_kimenet.txt")
 
-            # 2. A szimulátor futtatása (megvárjuk a végét)
+            # 2. A szimulátor futtatása
+
             with open(os.path.join(mappa, "szimulator_kimenet.txt"), "w", encoding="utf-8") as sim_ki:
                 subprocess.run([sys.executable, "szimulator.py", FORGATOKONYV, str(seed)],
                                stdout=sim_ki, stderr=subprocess.STDOUT, env=KORNYEZET)
 
-            # 3. A felügyelő leállítása (a naplóját soronként menti, így nem vész el semmi)
+            # 3. A felügyelő leállítása
+
             time.sleep(3)
             felugyelo.terminate()
             felugyelo.wait()
             fel_ki.close()
 
-            # 4. A naplók elmentése a futás mappájába
+            # 4. A naplók elmentése
+
             for f in ["meresek.csv", "esemenyek.csv", "riasztasok.csv"]:
                 if os.path.exists(os.path.join("logs", f)):
                     shutil.copy(os.path.join("logs", f), mappa)

@@ -1,15 +1,5 @@
-# ================================================================
-#  RIASZTÁS-ÁBRA  (útmutató 12.4)
-#  Egy futás után kirajzolja a négy hűtőt a riasztásokkal együtt:
-#    - szürke pontok: mért hőmérséklet, fekete vonal: termék
-#    - piros háttér: kompresszorhiba, zöld háttér: a tartalék be van kapcsolva
-#    - piros függőleges vonal: riasztás kezdete
-#    - zöld szaggatott vonal: tartalék kikapcsolása (tartalek_ki)
-#  Ezzel szemmel ellenőrizhető, hogy a riasztások és a beavatkozások
-#  ott vannak-e, ahol lenniük kell.
-#
-#  Indítás (a futás és a felügyelő leállítása után):  python riasztas_abra.py
-# ================================================================
+
+# RIASZTÁS-ÁBRA
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -35,7 +25,9 @@ for szam, ax in enumerate(tengelyek, start=1):
 
     for ora in r[r["esemeny"] == "riasztas_kezdete"]["ora"]:
         ax.axvline(ora, color="red", linewidth=1.2)
+
     ki = r[(r["esemeny"] == "parancs_kuldve") & (r["ertek"] == "tartalek_ki")]
+
     for ora in ki["ora"]:
         ax.axvline(ora, color="green", linestyle="--", linewidth=1.2)
 
@@ -44,7 +36,9 @@ for szam, ax in enumerate(tengelyek, start=1):
     ax.set_ylim(2, 17)
     ax.grid(alpha=0.3)
 
-# Jelmagyarázat a függőleges vonalakhoz is
+
+# Jelmagyarázat
+
 tengelyek[0].plot([], [], color="red", label="riasztás kezdete")
 tengelyek[0].plot([], [], color="green", linestyle="--", label="tartalék kikapcsolása")
 tengelyek[0].legend(loc="upper left", ncol=4)

@@ -1,41 +1,40 @@
-flowchart LR
-    subgraph KORNYEZET["KÖRNYEZET – a rendszerhatáron kívül"]
+flowchart TB
+    subgraph KORNYEZET["Környezet – a rendszerhatáron kívül"]
         SZOBA["Szoba levegője<br/>(22 °C)"]
         LABOROS["Laborosok"]
-        HIBA["Kompresszor-meghibásodás<br/>(külső zavar)"]
+        HIBA["Kompresszor-<br/>meghibásodás<br/>(külső zavar)"]
         KARB["Karbantartó"]
-        HUTO["4 laborhűtő<br/>(termék + levegő,<br/>kompresszor, termosztát)<br/><i>szimulált fizikai folyamat</i>"]
     end
 
-    subgraph RENDSZER["HŰTŐFELÜGYELETI RENDSZER – rendszerhatár"]
+    subgraph RENDSZER["Hűtőfelügyeleti rendszer – rendszerhatár"]
+        HUTO["4 laborhűtő<br/>(termék + levegő)"]
+        KOMP["Kompresszor<br/>+ termosztát"]
+        TART["Tartalék<br/>hűtőegység<br/>(beavatkozó)"]
         ERZ["Hőmérséklet-érzékelők<br/>(5 s, σ = 0,2 °C)"]
         BROKER["MQTT broker<br/>(Mosquitto, helyi hálózat)"]
-        FEL["Felügyelő<br/>riasztási szabályok<br/>+ állapotgép"]
-        RELE["Tartalék egység<br/>vezérlése (beavatkozó)"]
+        FEL["Felügyelő<br/>(szabályok + állapotgép)"]
         MUSZ["Műszerfal"]
-        NAPLO[("Naplók (CSV)")]
+        NAPLO[("CSV-naplók")]
     end
 
     SZOBA -- "hőbeáramlás" --> HUTO
     LABOROS -- "ajtónyitás" --> HUTO
-    HIBA -. "zavar" .-> HUTO
-    KARB -- "javítás" --> HUTO
+    HIBA -. "zavar" .-> KOMP
+    KARB -- "javítás" --> KOMP
 
-    HUTO == "mért hőmérséklet (BE)" ==> ERZ
-    RELE == "hűtési hatás (KI)" ==> HUTO
-    MUSZ == "állapot, riasztás (KI)" ==> LABOROS
-
+    KOMP -- "hűtés" --> HUTO
+    TART -- "hűtés" --> HUTO
+    HUTO -- "levegő-hőmérséklet" --> ERZ
     ERZ -- "homerseklet" --> BROKER
     BROKER -- "mérések, nyugták" --> FEL
-    FEL -- "parancs, riasztás" --> BROKER
-    BROKER -- "tartalek_be / ki" --> RELE
-    RELE -- "nyugta" --> BROKER
+    FEL -- "parancs: tartalek_be / ki<br/>riasztas" --> BROKER
+    BROKER -- "parancs" --> TART
+    TART -- "allapot (nyugta)" --> BROKER
     BROKER -- "mérések, riasztások" --> MUSZ
+    MUSZ -. "állapot, riasztás" .-> LABOROS
     FEL --> NAPLO
 
     classDef kulso fill:#f3f3f3,stroke:#888,color:#222;
     classDef belso fill:#e8f1fb,stroke:#2e75b6,color:#111;
-    class SZOBA,LABOROS,HIBA,KARB,HUTO kulso;
-    class ERZ,BROKER,FEL,RELE,MUSZ,NAPLO belso;
-    style RENDSZER fill:#ffffff,stroke:#2e75b6,stroke-width:3px
-    style KORNYEZET fill:#fafafa,stroke:#999,stroke-dasharray: 6 4
+    class SZOBA,LABOROS,HIBA,KARB kulso;
+    class HUTO,KOMP,TART,ERZ,BROKER,FEL,MUSZ,NAPLO belso;
